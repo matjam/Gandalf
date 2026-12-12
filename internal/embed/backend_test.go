@@ -1,9 +1,15 @@
 package embed
 
 import (
+	"context"
+	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+
+	"github.com/knights-analytics/hugot"
+	"github.com/knights-analytics/hugot/options"
 )
 
 // TestFindORTLibraryDirPrefersAnExplicitSetting keeps a machine with the
@@ -48,5 +54,131 @@ func TestSearchDirsAreAbsolute(t *testing.T) {
 		if !filepath.IsAbs(dir) {
 			t.Errorf("search dir %q is relative", dir)
 		}
+	}
+}
+
+func TestHasCUDAProvider(t *testing.T) {
+	if hasCUDAProvider("") {
+		t.Fatal("hasCUDAProvider(\"\") = true, want false")
+	}
+
+	dir := t.TempDir()
+	if hasCUDAProvider(dir) {
+		t.Fatal("hasCUDAProvider on empty dir = true, want false")
+	}
+
+	names := cudaProviderLibraryNames()
+	if len(names) == 0 {
+		t.Skip("no CUDA provider library names for this platform")
+	}
+	if err := os.WriteFile(filepath.Join(dir, names[0]), []byte("stub"), 0o644); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	if !hasCUDAProvider(dir) {
+		t.Fatalf("hasCUDAProvider(%q) = false, want true", dir)
+	}
+}
+
+func TestNewORTSession(t *testing.T) {
+	cudaNames := cudaProviderLibraryNames()
+
+	cases := []struct {
+		name        string
+		withCUDA    bool
+		cudaFails   bool
+		cpuFails    bool
+		wantBackend Backend
+		wantCalls   int
+		wantErr     bool
+	}{
+		{
+			name:        "cpu only when cuda provider absent",
+			wantBackend: BackendORT,
+			wantCalls:   1,
+		},
+		{
+			name:        "cuda provider present and opens",
+			withCUDA:    true,
+			wantBackend: BackendORTCUDA,
+			wantCalls:   1,
+		},
+		{
+			name:        "cuda failure falls back to cpu ort",
+			withCUDA:    true,
+			cudaFails:   true,
+			wantBackend: BackendORT,
+			wantCalls:   2,
+		},
+		{
+			name:      "cpu ort failure reports native runtime requirement",
+			cpuFails:  true,
+			wantCalls: 1,
+			wantErr:   true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.withCUDA && len(cudaNames) == 0 {
+				t.Skip("no CUDA provider library names for this platform")
+			}
+
+			dir := t.TempDir()
+			if tc.withCUDA {
+				if err := os.WriteFile(filepath.Join(dir, cudaNames[0]), []byte("stub"), 0o644); err != nil {
+					t.Fatalf("write: %v", err)
+				}
+			}
+
+			calls := 0
+			open := func(_ context.Context, opts ...options.WithOption) (*hugot.Session, error) {
+				calls++
+				cfg := options.Defaults()
+				cfg.Backend = "ORT"
+				for _, opt := range opts {
+					if err := opt(cfg); err != nil {
+						return nil, err
+					}
+				}
+				if cfg.ORTOptions.LibraryDir == nil || *cfg.ORTOptions.LibraryDir != dir {
+					t.Errorf("library dir = %v, want %q", cfg.ORTOptions.LibraryDir, dir)
+				}
+				if cfg.ORTOptions.CudaOptions != nil {
+					if tc.cudaFails {
+						return nil, errors.New("cuda unavailable")
+					}
+					return &hugot.Session{}, nil
+				}
+				if tc.cpuFails {
+					return nil, errors.New("ort unavailable")
+				}
+				return &hugot.Session{}, nil
+			}
+
+			session, backend, err := newORTSession(context.Background(), dir, open)
+			if calls != tc.wantCalls {
+				t.Errorf("open calls = %d, want %d", calls, tc.wantCalls)
+			}
+			if tc.wantErr {
+				if err == nil || session != nil || backend != "" {
+					t.Fatalf("got session=%v backend=%q err=%v, want error", session, backend, err)
+				}
+				for _, want := range []string{"ONNX Runtime", "-tags ORT", "-embed http", "-embed none"} {
+					if !strings.Contains(err.Error(), want) {
+						t.Errorf("error %q lacks %q", err, want)
+					}
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("newORTSession error: %v", err)
+			}
+			if session == nil {
+				t.Fatal("session is nil")
+			}
+			if backend != tc.wantBackend {
+				t.Errorf("backend = %q, want %q", backend, tc.wantBackend)
+			}
+		})
 	}
 }

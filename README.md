@@ -307,9 +307,9 @@ gandalf reindex -vault DIR -quiet   # summary only
 
 ### Which engine does the embedding
 
-`reindex` and `boot` name `onnxruntime` when local inference is running. If the
-native runtime is unavailable, search reports the initialization failure. See
-[Install](#install) for native dependencies.
+`reindex` and `boot` name `onnxruntime-cuda` when CUDA acceleration is active,
+or `onnxruntime` on CPU. If the native runtime is unavailable, search reports
+the initialization failure. See [Install](#install) for native dependencies.
 
 ## Importing an existing vault
 

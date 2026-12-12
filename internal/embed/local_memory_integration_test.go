@@ -37,7 +37,7 @@ func TestLocalNativeMemoryPlateau(t *testing.T) {
 			t.Fatal("embedding changed across identical requests")
 		}
 	}
-	if l.Backend() != BackendORT {
+	if l.Backend() != BackendORT && l.Backend() != BackendORTCUDA {
 		t.Fatalf("backend = %s, want native ONNX Runtime", l.Backend())
 	}
 	runtime.GC()
